@@ -114,6 +114,12 @@ pub fn create_shortcut(name: &str, rule_id: &str, icon_from: &str, adapter: &str
     }
 }
 
+/// Primary screen size in pixels.
+pub fn screen_size() -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 pub fn message(title: &str, text: &str) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_OK | MB_ICONWARNING);

@@ -27,7 +27,8 @@ use windows_sys::Win32::System::Threading::{
 #[derive(Clone, Debug)]
 pub struct Target {
     pub rule_id: String,
-    pub scope: Scope,
+    /// The app's own scope first, then one per companion program.
+    pub scopes: Vec<Scope>,
     /// Resolved adapter GUID; empty when the adapter is not connected.
     pub guid: String,
     pub strict: bool,
@@ -46,14 +47,25 @@ impl Scope {
     /// (Windows itself, a drive root, Program Files), then exact exe only.
     pub fn for_exe(path: &str) -> Scope {
         let exe = path.to_lowercase();
-        let Some(dir) = Path::new(path).parent() else { return Scope::Exe(exe) };
+        let Some(mut dir) = Path::new(path).parent() else { return Scope::Exe(exe) };
+        // Apps that install each update into a new folder ("app-1.0.9",
+        // "phoenix-2.0.101321") are scoped from the folder above, so a rule
+        // keeps working after the next update.
+        if dir.file_name().is_some_and(|n| looks_versioned(&n.to_string_lossy())) {
+            if let Some(up) = dir.parent() {
+                dir = up;
+            }
+        }
         let dir_l = format!("{}\\", dir.to_string_lossy().to_lowercase().trim_end_matches('\\'));
+        let env = |v: &str| std::env::var(v).unwrap_or_default().to_lowercase();
         let mut shared: Vec<String> = ["WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "LOCALAPPDATA", "APPDATA", "USERPROFILE"]
             .iter()
-            .filter_map(|v| std::env::var(v).ok())
-            .map(|p| format!("{}\\", p.to_lowercase().trim_end_matches('\\')))
+            .map(|v| env(v))
+            .filter(|p| !p.is_empty())
+            .map(|p| format!("{}\\", p.trim_end_matches('\\')))
             .collect();
-        shared.push(format!("{}\\programs\\", std::env::var("LOCALAPPDATA").unwrap_or_default().to_lowercase()));
+        shared.push(format!("{}\\programs\\", env("LOCALAPPDATA")));
+        shared.push(format!("{}\\windowsapps\\", env("ProgramFiles")));
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| "c:\\windows".into()).to_lowercase();
         let is_root = dir.parent().is_none() || dir_l.len() <= 3;
         if is_root || shared.contains(&dir_l) || dir_l.starts_with(&format!("{windir}\\")) {
@@ -63,11 +75,78 @@ impl Scope {
         }
     }
 
-    fn matches(&self, image_lower: &str) -> bool {
+    /// A companion is matched by its folder when that folder is its own
+    /// (BraveSoftware\\Update\\), and by exact path when it sits directly in a
+    /// vendor folder shared with other products.
+    pub fn for_companion(path: &str) -> Scope {
+        let exe = path.to_lowercase();
+        match (Scope::for_exe(path), vendor_root(path)) {
+            (Scope::Folder(d), Some(v)) if d == v => Scope::Exe(exe),
+            (s, _) => s,
+        }
+    }
+
+    pub fn matches(&self, image_lower: &str) -> bool {
         match self {
             Scope::Folder(d) => image_lower.starts_with(d.as_str()),
             Scope::Exe(e) => image_lower == e,
         }
+    }
+}
+
+/// Folders that hold many unrelated programs.
+pub fn shared_roots() -> Vec<String> {
+    let env = |v: &str| std::env::var(v).unwrap_or_default().to_lowercase();
+    let mut v: Vec<String> = Vec::new();
+    for base in ["ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"] {
+        let b = env(base);
+        if !b.is_empty() {
+            v.push(format!("{}\\", b.trim_end_matches('\\')));
+        }
+    }
+    let local = env("LOCALAPPDATA");
+    if !local.is_empty() {
+        v.push(format!("{}\\programs\\", local.trim_end_matches('\\')));
+    }
+    let pf = env("ProgramFiles");
+    if !pf.is_empty() {
+        v.push(format!("{}\\windowsapps\\", pf.trim_end_matches('\\')));
+    }
+    // Longest first, so "...\\local\\programs\\" wins over "...\\local\\".
+    v.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    v
+}
+
+/// The vendor folder of a program: the first folder below a shared root,
+/// e.g. `c:\\program files\\bravesoftware\\`. Lowercase.
+pub fn vendor_root(path: &str) -> Option<String> {
+    let l = path.to_lowercase();
+    for root in shared_roots() {
+        if let Some(rest) = l.strip_prefix(&root) {
+            let first = rest.split('\\').next()?;
+            if rest.len() > first.len() {
+                return Some(format!("{root}{first}\\"));
+            }
+        }
+    }
+    None
+}
+
+/// True for names containing a version number such as "2.0" or "1.0.9".
+fn looks_versioned(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..b.len().saturating_sub(1)).any(|i| b[i] == b'.' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit())
+}
+
+impl Target {
+    pub fn new(rule_id: &str, path: &str, extras: &[String], guid: String, strict: bool) -> Target {
+        let mut scopes = vec![Scope::for_exe(path)];
+        scopes.extend(extras.iter().map(|e| Scope::for_companion(e)));
+        Target { rule_id: rule_id.to_string(), scopes, guid, strict }
+    }
+
+    pub fn matches(&self, image_lower: &str) -> bool {
+        self.scopes.iter().any(|s| s.matches(image_lower))
     }
 }
 
@@ -92,7 +171,7 @@ pub fn image_path(pid: u32) -> Option<String> {
     }
 }
 
-fn pids() -> Vec<u32> {
+pub fn all_pids() -> Vec<u32> {
     let mut out = Vec::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -148,12 +227,12 @@ pub fn attach_now(target: &Target, home: &Path) {
         return;
     }
     let me = std::process::id();
-    for pid in pids() {
+    for pid in all_pids() {
         if pid == me {
             continue;
         }
         if let Some(img) = image_path(pid) {
-            if target.scope.matches(&img.to_lowercase()) {
+            if target.matches(&img.to_lowercase()) {
                 let _ = attach(pid, &target.guid, target.strict, home);
             }
         }
@@ -171,7 +250,7 @@ pub fn spawn(targets: Arc<Mutex<Vec<Target>>>, home: PathBuf, tx: Sender<Event>)
         let me = std::process::id();
         loop {
             let list = targets.lock().map(|t| t.clone()).unwrap_or_default();
-            let live = pids();
+            let live = all_pids();
             let live_set: HashSet<u32> = live.iter().copied().collect();
             seen.retain(|p, _| live_set.contains(p));
             done.retain(|(p, _)| live_set.contains(p));
@@ -187,7 +266,7 @@ pub fn spawn(targets: Arc<Mutex<Vec<Target>>>, home: PathBuf, tx: Sender<Event>)
                     .clone();
                 let Some(image) = image else { continue };
                 for t in &list {
-                    if !t.scope.matches(&image) {
+                    if !t.matches(&image) {
                         continue;
                     }
                     *counts.entry(t.rule_id.clone()).or_default() += 1;
@@ -213,4 +292,25 @@ pub fn spawn(targets: Arc<Mutex<Vec<Target>>>, home: PathBuf, tx: Sender<Event>)
             std::thread::sleep(Duration::from_secs(1));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versioned_folders() {
+        assert!(looks_versioned("phoenix-2.0.101321"));
+        assert!(looks_versioned("app-1.0.9"));
+        assert!(!looks_versioned("Steam"));
+        assert!(!looks_versioned("Python311"));
+    }
+
+    #[test]
+    fn scope_climbs_out_of_version_folder() {
+        let s = Scope::for_exe(r"D:\Apps\Discord\app-1.0.9\Discord.exe");
+        assert!(s.matches(r"d:\apps\discord\update.exe"));
+        assert!(s.matches(r"d:\apps\discord\app-1.0.10\discord.exe"));
+        assert!(!s.matches(r"d:\apps\other\x.exe"));
+    }
 }

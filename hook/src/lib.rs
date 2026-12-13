@@ -20,7 +20,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use sw7_common::adapters::sockaddr_to_ip;
-use sw7_common::{envblock, inject, to_wide, ENV_HOME, ENV_IF_GUID, ENV_STRICT};
+use sw7_common::{envblock, inject, to_wide, ENV_HOME, ENV_IF_GUID, ENV_STRICT, PAUSE_EVENT};
 use minhook::MinHook;
 use windows_sys::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, TRUE};
 use windows_sys::Win32::Networking::WinSock::{
@@ -180,10 +180,41 @@ macro_rules! orig {
     };
 }
 
+static PAUSED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+/// SplitWire7 is switched off: the app holds a signalled named event.
+/// Checked at most once a second. No app running means routing stays on.
+fn paused() -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenEventW, WaitForSingleObject};
+    let mut g = PAUSED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = *g {
+        if at.elapsed() < Duration::from_secs(1) {
+            return v;
+        }
+    }
+    let name = to_wide(PAUSE_EVENT);
+    let v = unsafe {
+        let h = OpenEventW(0x0010_0000 /* SYNCHRONIZE */, 0, name.as_ptr());
+        if h.is_null() {
+            false
+        } else {
+            let r = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+            CloseHandle(h);
+            r
+        }
+    };
+    *g = Some((Instant::now(), v));
+    v
+}
+
 /// Bind an unbound socket to the adapter before it reaches `dest`.
 /// Returns a WinSock error code when the call must fail.
 unsafe fn prepare(s: SOCKET, dest: *const SOCKADDR, dest_len: i32) -> Result<(), i32> {
     let Some(cfg) = CONFIG.get() else { return Ok(()) };
+    if paused() {
+        return Ok(());
+    }
     if dest.is_null() || dest_len < size_of::<SOCKADDR_IN>() as i32 {
         return Ok(());
     }

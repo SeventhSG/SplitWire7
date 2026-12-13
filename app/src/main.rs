@@ -1,11 +1,13 @@
 #![windows_subsystem = "windows"]
 
+mod catalog;
 mod config;
 mod launch;
 mod shell;
+mod tray;
 mod watch;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -16,7 +18,7 @@ use sw7_common::adapters::{self, Adapter, Kind};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use config::{Config, Rule};
-use watch::{Event, Scope, Target};
+use watch::{Event, Target};
 
 slint::include_modules!();
 
@@ -69,6 +71,10 @@ struct State {
     targets: Arc<Mutex<Vec<Target>>>,
     events: Receiver<Event>,
     icons: HashMap<String, Option<slint::Image>>,
+    /// Apps offered in the Add panel, loaded each time it opens.
+    catalog: Vec<catalog::Entry>,
+    catalog_icons: HashMap<String, slint::Image>,
+    catalog_query: String,
     default_if: Option<u32>,
     last_adapters: Vec<AdapterItem>,
     last_rules: Vec<RuleItem>,
@@ -76,6 +82,13 @@ struct State {
 
 impl State {
     fn rescan(&mut self) {
+        if demo() {
+            self.all = demo_data::adapters();
+            self.shown = self.all.clone();
+            self.default_if = Some(1);
+            self.counts = [("d1".to_string(), 1), ("d2".to_string(), 4)].into_iter().collect();
+            return;
+        }
         self.all = adapters::list();
         self.shown = visible(&self.all);
         self.default_if = adapters::default_if_index();
@@ -106,12 +119,18 @@ impl State {
     }
 
     fn target(&self, r: &Rule) -> Target {
-        Target {
-            rule_id: r.id.clone(),
-            scope: Scope::for_exe(&r.path),
-            guid: launch::resolve(r, &self.all).map(|a| a.guid.clone()).unwrap_or_default(),
-            strict: self.cfg.strict,
-        }
+        Target::new(
+            &r.id,
+            &r.path,
+            &r.extras,
+            // Off: still counted, never attached.
+            if self.cfg.enabled {
+                launch::resolve(r, &self.all).map(|a| a.guid.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            self.cfg.strict,
+        )
     }
 
     fn adapter_items(&self) -> Vec<AdapterItem> {
@@ -157,6 +176,7 @@ impl State {
                     }
                 };
                 RuleItem {
+                    extras: includes(&r.extras.iter().map(|x| stem(x)).collect::<Vec<_>>()).into(),
                     id: r.id.clone().into(),
                     name: r.name.clone().into(),
                     path: r.path.clone().into(),
@@ -200,6 +220,82 @@ fn short_description(d: &str) -> String {
     }
 }
 
+/// Add a rule for `path` unless it is already listed. Returns its name.
+fn add_rule(st: &mut State, path: String, name: String, args: String, extras: Vec<String>) -> Option<String> {
+    if st.cfg.rules.iter().any(|r| r.path.eq_ignore_ascii_case(&path)) {
+        return None;
+    }
+    // Default to a tether if one is connected, since that is the usual
+    // reason to be here.
+    let pick = st
+        .shown
+        .iter()
+        .find(|a| a.usable() && a.kind == Kind::UsbTether)
+        .or_else(|| st.shown.iter().find(|a| a.usable()))
+        .cloned();
+    st.cfg.rules.push(Rule {
+        id: config::new_id(),
+        name: name.clone(),
+        path,
+        args,
+        extras,
+        adapter_guid: pick.as_ref().map(|a| a.guid.clone()).unwrap_or_default(),
+        adapter_description: pick.as_ref().map(|a| a.description.clone()).unwrap_or_default(),
+    });
+    Some(name)
+}
+
+/// "Includes BraveUpdate, Brave Elevation Service and 2 more".
+fn includes(names: &[String]) -> String {
+    let mut uniq: Vec<&str> = Vec::new();
+    for n in names {
+        if !uniq.iter().any(|u| u.eq_ignore_ascii_case(n)) {
+            uniq.push(n);
+        }
+    }
+    match uniq.len() {
+        0 => String::new(),
+        1 => format!("Includes {}", uniq[0]),
+        2 => format!("Includes {} and {}", uniq[0], uniq[1]),
+        3 => format!("Includes {}, {} and {}", uniq[0], uniq[1], uniq[2]),
+        n => format!("Includes {}, {} and {} more", uniq[0], uniq[1], n - 2),
+    }
+}
+
+fn stem(p: &str) -> String {
+    std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Rows for the Add panel: section headers plus matching apps.
+fn catalog_items(st: &State) -> Vec<CatalogItem> {
+    let q = st.catalog_query.trim().to_lowercase();
+    let matches = |e: &&catalog::Entry| {
+        q.is_empty() || e.name.to_lowercase().contains(&q) || e.path.to_lowercase().contains(&q)
+    };
+    let row = |e: &catalog::Entry| CatalogItem {
+        header: "".into(),
+        name: e.name.clone().into(),
+        path: e.path.clone().into(),
+        icon: st.catalog_icons.get(&e.path).cloned().unwrap_or_default(),
+        has_icon: st.catalog_icons.contains_key(&e.path),
+        added: st.cfg.rules.iter().any(|r| r.path.eq_ignore_ascii_case(&e.path)),
+        extras: includes(&e.extras.iter().map(|x| x.name.clone()).collect::<Vec<_>>()).into(),
+    };
+    let header = |t: &str| CatalogItem { header: t.into(), ..Default::default() };
+    let mut out = Vec::new();
+    let live: Vec<_> = st.catalog.iter().filter(|e| e.live).filter(matches).collect();
+    let installed: Vec<_> = st.catalog.iter().filter(|e| !e.live).filter(matches).collect();
+    if !live.is_empty() {
+        out.push(header("Using the network now"));
+        out.extend(live.into_iter().map(row));
+    }
+    if !installed.is_empty() {
+        out.push(header("Installed"));
+        out.extend(installed.into_iter().map(row));
+    }
+    out
+}
+
 /// Push state into the window, only touching models that changed so an open
 /// adapter menu is not torn down by the periodic refresh.
 fn sync(ui: &AppWindow, st: &mut State) {
@@ -240,13 +336,66 @@ fn hwnd(ui: &AppWindow) -> Option<isize> {
     }
 }
 
+/// `SW7_DEMO=1`: made-up adapters and apps for screenshots. Nothing from
+/// this PC is read or shown, and nothing is saved or routed.
+fn demo() -> bool {
+    std::env::var("SW7_DEMO").is_ok_and(|v| v == "1")
+}
+
+mod demo_data {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    pub fn adapters() -> Vec<Adapter> {
+        let a = |guid: &str, name: &str, desc: &str, kind: Kind, idx: u32, ip: [u8; 4]| Adapter {
+            guid: guid.into(),
+            name: name.into(),
+            description: desc.into(),
+            kind,
+            if_index: idx,
+            up: true,
+            has_gateway: true,
+            ipv4: Some(Ipv4Addr::from(ip)),
+            ipv6: None,
+        };
+        vec![
+            a("{DEMO-0001}", "Ethernet", "Gigabit Ethernet", Kind::Ethernet, 1, [192, 168, 1, 20]),
+            a("{DEMO-0002}", "Wi-Fi", "Wireless adapter", Kind::WiFi, 2, [192, 168, 1, 34]),
+            a("{DEMO-0003}", "Phone (USB)", "Remote NDIS based Internet Sharing Device", Kind::UsbTether, 3, [192, 168, 42, 129]),
+        ]
+    }
+
+    pub fn config() -> Config {
+        let r = |id: &str, name: &str, path: &str, guid: &str| Rule {
+            id: id.into(),
+            name: name.into(),
+            path: path.into(),
+            args: String::new(),
+            adapter_guid: guid.into(),
+            adapter_description: String::new(),
+            extras: Vec::new(),
+        };
+        let mut c = Config::default();
+        c.tray_hint_shown = true;
+        c.rules = vec![
+            r("d1", "qBittorrent", "C:\\Program Files\\qBittorrent\\qbittorrent.exe", "{DEMO-0003}"),
+            r("d2", "Firefox", "C:\\Program Files\\Mozilla Firefox\\firefox.exe", "{DEMO-0001}"),
+            r("d3", "Thunderbird", "C:\\Program Files\\Mozilla Thunderbird\\thunderbird.exe", "{DEMO-0002}"),
+        ];
+        c
+    }
+}
+
 fn save(ui: &AppWindow, cfg: &Config) {
+    if demo() {
+        return;
+    }
     if let Err(e) = cfg.save() {
         notify(ui, &format!("Could not save settings: {e}"), true);
     }
 }
 
-fn run_gui() -> Result<(), slint::PlatformError> {
+fn run_gui(start_hidden: bool) -> Result<(), slint::PlatformError> {
     shell::init_com();
     let ui = AppWindow::new()?;
 
@@ -255,11 +404,15 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         ui.global::<Theme>().set_icons("Segoe MDL2 Assets".into());
     }
 
-    let cfg = Config::load();
+    let cfg = if demo() { demo_data::config() } else { Config::load() };
     ui.set_strict(cfg.strict);
+    ui.set_enabled(cfg.enabled);
+    tray::set_paused_signal(!cfg.enabled);
     let targets = Arc::new(Mutex::new(Vec::new()));
     let (tx, events) = std::sync::mpsc::channel();
-    watch::spawn(targets.clone(), launch::home(), tx);
+    if !demo() {
+        watch::spawn(targets.clone(), launch::home(), tx);
+    }
     let state = Rc::new(RefCell::new(State {
         cfg,
         all: Vec::new(),
@@ -271,6 +424,9 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         events,
         icons: HashMap::new(),
         default_if: None,
+        catalog: Vec::new(),
+        catalog_icons: HashMap::new(),
+        catalog_query: String::new(),
         last_adapters: Vec::new(),
         last_rules: Vec::new(),
     }));
@@ -280,36 +436,100 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         sync(&ui, &mut st);
     }
 
-    ui.on_add_app({
+    // The Add panel: list loads on a worker thread, results come back
+    // through a channel that a short timer drains while loading.
+    let (cat_tx, cat_rx) = std::sync::mpsc::channel::<Vec<catalog::Entry>>();
+    let cat_rx = Rc::new(cat_rx);
+    let cat_timer = Rc::new(slint::Timer::default());
+
+    ui.on_open_add({
+        let (weak, state, timer, rx) = (ui.as_weak(), state.clone(), cat_timer.clone(), cat_rx.clone());
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            {
+                let mut st = state.borrow_mut();
+                st.catalog.clear();
+                st.catalog_query.clear();
+            }
+            ui.set_catalog(ModelRc::new(VecModel::from(Vec::<CatalogItem>::new())));
+            ui.set_catalog_loading(true);
+            ui.set_sheet_open(true);
+            let tx = cat_tx.clone();
+            std::thread::spawn(move || {
+                shell::init_com();
+                let _ = tx.send(if demo() { Vec::new() } else { catalog::collect() });
+            });
+            let (weak, state, rx) = (weak.clone(), state.clone(), rx.clone());
+            timer.start(slint::TimerMode::Repeated, Duration::from_millis(60), move || {
+                let Ok(list) = rx.try_recv() else { return };
+                let Some(ui) = weak.upgrade() else { return };
+                let mut st = state.borrow_mut();
+                for e in &list {
+                    if let Some(px) = &e.icon {
+                        st.catalog_icons.entry(e.path.clone()).or_insert_with(|| {
+                            slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                px,
+                                catalog::ICON,
+                                catalog::ICON,
+                            ))
+                        });
+                    }
+                }
+                st.catalog = list;
+                ui.set_catalog_loading(false);
+                ui.set_catalog(ModelRc::new(VecModel::from(catalog_items(&st))));
+            });
+        }
+    });
+
+    ui.on_search({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |q| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            st.catalog_query = q.to_string();
+            ui.set_catalog(ModelRc::new(VecModel::from(catalog_items(&st))));
+        }
+    });
+
+    ui.on_pick({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |path| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut st = state.borrow_mut();
+            let (name, args, extras) = st
+                .catalog
+                .iter()
+                .find(|e| e.path == path.as_str())
+                .map(|e| (e.name.clone(), e.args.clone(), e.extras.iter().map(|x| x.path.clone()).collect()))
+                .unwrap_or_else(|| (shell::app_name(&path), String::new(), Vec::new()));
+            if let Some(added) = add_rule(&mut st, path.to_string(), name, args, extras) {
+                save(&ui, &st.cfg);
+                st.rescan();
+                sync(&ui, &mut st);
+                notify(&ui, &format!("Added {added}."), false);
+            }
+            ui.set_catalog(ModelRc::new(VecModel::from(catalog_items(&st))));
+        }
+    });
+
+    ui.on_browse({
         let (weak, state) = (ui.as_weak(), state.clone());
         move || {
             let Some(ui) = weak.upgrade() else { return };
             let Some(path) = shell::pick_exe(hwnd(&ui)) else { return };
             let mut st = state.borrow_mut();
-            if st.cfg.rules.iter().any(|r| r.path.eq_ignore_ascii_case(&path)) {
-                notify(&ui, "That app is already in the list.", false);
-                return;
-            }
-            // Default to a tether if one is connected, since that is the
-            // usual reason to be here.
-            let pick = st
-                .shown
-                .iter()
-                .find(|a| a.usable() && a.kind == Kind::UsbTether)
-                .or_else(|| st.shown.iter().find(|a| a.usable()))
-                .cloned();
             let name = shell::app_name(&path);
-            st.cfg.rules.push(Rule {
-                id: config::new_id(),
-                name: name.clone(),
-                path,
-                args: String::new(),
-                adapter_guid: pick.as_ref().map(|a| a.guid.clone()).unwrap_or_default(),
-                adapter_description: pick.as_ref().map(|a| a.description.clone()).unwrap_or_default(),
-            });
-            save(&ui, &st.cfg);
-            sync(&ui, &mut st);
-            notify(&ui, &format!("Added {name}."), false);
+            match add_rule(&mut st, path, name, String::new(), Vec::new()) {
+                Some(added) => {
+                    save(&ui, &st.cfg);
+                    st.rescan();
+                    sync(&ui, &mut st);
+                    notify(&ui, &format!("Added {added}."), false);
+                    ui.set_sheet_open(false);
+                }
+                None => notify(&ui, "That app is already in the list.", false),
+            }
         }
     });
 
@@ -394,6 +614,31 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         }
     });
 
+    // Master switch, shared by the window and the tray menu.
+    let set_enabled: Rc<dyn Fn(bool)> = Rc::new({
+        let (weak, state) = (ui.as_weak(), state.clone());
+        move |on| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Ok(mut st) = state.try_borrow_mut() else { return };
+            st.cfg.enabled = on;
+            save(&ui, &st.cfg);
+            tray::set_paused_signal(!on);
+            tray::set_on(on);
+            ui.set_enabled(on);
+            st.rescan();
+            sync(&ui, &mut st);
+            notify(
+                &ui,
+                if on { "SplitWire7 is on. Apps use their chosen connections." } else { "SplitWire7 is off. Every app uses the Windows default." },
+                false,
+            );
+        }
+    });
+    ui.on_enabled_changed({
+        let set_enabled = set_enabled.clone();
+        move |on| set_enabled(on)
+    });
+
     ui.on_strict_changed({
         let (weak, state) = (ui.as_weak(), state.clone());
         move |v| {
@@ -421,18 +666,85 @@ fn run_gui() -> Result<(), slint::PlatformError> {
         }
     });
 
-    ui.show()?;
-    ui.window().set_size(slint::LogicalSize::new(1060.0, 680.0));
-    slint::Timer::single_shot(Duration::from_millis(30), {
-        let weak = ui.as_weak();
-        move || {
-            if let Some(h) = weak.upgrade().as_ref().and_then(hwnd) {
-                shell::style_title_bar(h, BG);
+    // Tray: close and minimize hide the window, the tray menu quits.
+    let main_hwnd = Rc::new(Cell::new(0isize));
+    let needs_centering = Rc::new(Cell::new(start_hidden));
+    tray::refresh_autostart();
+    let initially_on = state.borrow().cfg.enabled;
+    tray::create({
+        let (weak, state, main_hwnd, needs_centering) =
+            (ui.as_weak(), state.clone(), main_hwnd.clone(), needs_centering.clone());
+        move |action| match action {
+            tray::Action::Open => {
+                let h = main_hwnd.get();
+                if h == 0 {
+                    return;
+                }
+                if needs_centering.replace(false) {
+                    if let Some(ui) = weak.upgrade() {
+                        let size = ui.window().size();
+                        let (sw, sh) = shell::screen_size();
+                        ui.window().set_position(slint::PhysicalPosition::new(
+                            (sw - size.width as i32) / 2,
+                            (sh - size.height as i32) / 2,
+                        ));
+                    }
+                }
+                tray::show_main(h);
+            }
+            tray::Action::Quit => {
+                tray::remove();
+                let _ = slint::quit_event_loop();
+            }
+            tray::Action::ToggleRouting => set_enabled(!tray::is_on()),
+            tray::Action::ToggleAutostart => tray::set_autostart(!tray::autostart_enabled()),
+            tray::Action::Hidden => {
+                let Ok(mut st) = state.try_borrow_mut() else { return };
+                if !st.cfg.tray_hint_shown {
+                    st.cfg.tray_hint_shown = true;
+                    let _ = st.cfg.save();
+                    tray::balloon(
+                        "SplitWire7 is still running",
+                        "Your apps stay routed. Right-click this icon to quit.",
+                    );
+                }
             }
         }
     });
-    slint::run_event_loop()?;
-    ui.hide()?;
+
+    tray::set_on(initially_on);
+    if start_hidden {
+        // Started at login: create the window off screen, then hide it.
+        ui.window().set_position(slint::PhysicalPosition::new(-32000, -32000));
+    }
+    ui.show()?;
+    ui.window().set_size(slint::LogicalSize::new(1060.0, 680.0));
+    slint::Timer::single_shot(Duration::from_millis(30), {
+        let (weak, main_hwnd) = (ui.as_weak(), main_hwnd.clone());
+        move || {
+            if let Some(h) = weak.upgrade().as_ref().and_then(hwnd) {
+                shell::style_title_bar(h, BG);
+                tray::hide_on_close(h);
+                main_hwnd.set(h);
+            }
+        }
+    });
+    // Slint makes the window visible once its first frame is drawn, so in
+    // tray mode keep hiding it until the user opens it from the tray.
+    let keep_hidden = slint::Timer::default();
+    if start_hidden {
+        let (main_hwnd, needs_centering) = (main_hwnd.clone(), needs_centering.clone());
+        let ticks = Cell::new(0u32);
+        keep_hidden.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+            let h = main_hwnd.get();
+            if h != 0 && needs_centering.get() && ticks.get() < 100 {
+                tray::hide_main(h);
+            }
+            ticks.set(ticks.get() + 1);
+        });
+    }
+    slint::run_event_loop_until_quit()?;
+    tray::remove();
     Ok(())
 }
 
@@ -445,12 +757,13 @@ fn run_shortcut(id: &str) -> i32 {
         return 2;
     };
     let all = adapters::list();
-    let target = Target {
-        rule_id: rule.id.clone(),
-        scope: Scope::for_exe(&rule.path),
-        guid: launch::resolve(rule, &all).map(|a| a.guid.clone()).unwrap_or_default(),
-        strict: cfg.strict,
-    };
+    let target = Target::new(
+        &rule.id,
+        &rule.path,
+        &rule.extras,
+        launch::resolve(rule, &all).map(|a| a.guid.clone()).unwrap_or_default(),
+        cfg.strict,
+    );
     watch::attach_now(&target, &launch::home());
     match launch::launch(rule, cfg.strict) {
         Ok(_) => 0,
@@ -496,6 +809,16 @@ fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        Some("--catalog") => {
+            shell::init_com();
+            for e in catalog::collect() {
+                println!("{} {}  [{}]", if e.live { "*" } else { " " }, e.name, e.path);
+                for x in &e.extras {
+                    println!("      + {}  [{}]", x.name, x.path);
+                }
+            }
+            0
+        }
         Some("--run") if args.len() >= 3 => {
             let all = adapters::list();
             let want = &args[1];
@@ -517,6 +840,7 @@ fn run_cli(args: &[String]) -> i32 {
                     .join(" "),
                 adapter_guid: a.guid.clone(),
                 adapter_description: a.description.clone(),
+                extras: Vec::new(),
             };
             match launch::launch(&rule, true) {
                 Ok(p) => {
@@ -544,12 +868,15 @@ fn run_cli(args: &[String]) -> i32 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
-        None => match run_gui() {
-            Ok(()) => 0,
-            Err(e) => {
-                shell::message("SplitWire7", &format!("The window could not open: {e}"));
-                1
-            }
+        None | Some("--tray") => match tray::claim_single_instance() {
+            false => 0, // the running copy shows its window instead
+            true => match run_gui(args.first().is_some_and(|a| a == "--tray")) {
+                Ok(()) => 0,
+                Err(e) => {
+                    shell::message("SplitWire7", &format!("The window could not open: {e}"));
+                    1
+                }
+            },
         },
         Some("--launch") if args.len() == 2 => run_shortcut(&args[1]),
         Some(_) => run_cli(&args),

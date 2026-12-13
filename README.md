@@ -1,4 +1,4 @@
-# SplitWire7
+﻿# SplitWire7
 
 **Send each Windows app through the network connection you choose.**
 
@@ -44,7 +44,7 @@ SplitWire7 lets you pick the connection per app, in one window.
 
 ## Features
 
-- **Per-app connection.** Pick any adapter for any program: Ethernet, Wi-Fi, USB tether (Samsung and other RNDIS phones), cellular modems.
+- **Per-app connection.** Pick any adapter for any program: Ethernet, Wi-Fi, a phone shared over USB, cellular modems.
 - **Catches the whole app.** Child processes are routed from their first instruction, so a browser's separate network process follows the browser. While the window is open, every process started from the app's folder is caught too: helpers, updaters, a copy started from the Start menu.
 - **Blocks instead of leaking.** With "Block if the adapter drops" on (the default), an app whose connection disappears loses network access. It does not quietly move onto another connection.
 - **Local network keeps working.** Traffic to your router, printers, casting devices and other private addresses keeps its usual route.
@@ -79,7 +79,7 @@ Avoid `C:\Program Files`: SplitWire7 writes short-lived files next to itself whe
 
 1. **Add app** and choose the program's `.exe`.
 2. Click the connection under the app's name and pick the adapter it should use. A tethered phone is picked by default when one is connected.
-3. **Launch** it from SplitWire7, or use **⋯ > Add desktop shortcut** and start it from the desktop from then on.
+3. **Launch** it from SplitWire7, or use **â‹¯ > Add desktop shortcut** and start it from the desktop from then on.
 
 The **Connections** row shows every adapter, its address, which one Windows currently uses by default, and how many of your apps use each one. An adapter without a default gateway is marked "no internet".
 
@@ -103,13 +103,13 @@ SplitWire7 --attach <adapter> <pid>            Route a process that is already r
 SplitWire7 --launch <rule id>                  What desktop shortcuts call
 ```
 
-`<adapter>` is the name shown in Windows (`"Ethernet 3"`) or its id from `--list`.
+`<adapter>` is the name shown in Windows (`"Wi-Fi"`) or its id from `--list`.
 
 A quick way to see it work, comparing your public address on two connections:
 
 ```powershell
 .\SplitWire7.exe --run "Ethernet"   curl.exe -s -o home.txt   https://api.ipify.org
-.\SplitWire7.exe --run "Ethernet 3" curl.exe -s -o tether.txt https://api.ipify.org
+.\SplitWire7.exe --run "Wi-Fi" curl.exe -s -o wifi.txt https://api.ipify.org
 Get-Content home.txt, tether.txt
 ```
 

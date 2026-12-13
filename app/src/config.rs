@@ -16,6 +16,10 @@ pub struct Rule {
     /// it a new id (a phone plugged into another USB port, for example).
     #[serde(default)]
     pub adapter_description: String,
+    /// Services and helpers that belong to the app but live outside its
+    /// folder (an updater, a background service). Routed with it.
+    #[serde(default)]
+    pub extras: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -25,6 +29,12 @@ pub struct Config {
     pub strict: bool,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Master switch. Off: every app uses the Windows default connection.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The "still running in the tray" notice was shown once already.
+    #[serde(default)]
+    pub tray_hint_shown: bool,
 }
 
 fn default_true() -> bool {
@@ -33,7 +43,7 @@ fn default_true() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { strict: true, rules: Vec::new() }
+        Config { strict: true, enabled: true, rules: Vec::new(), tray_hint_shown: false }
     }
 }
 

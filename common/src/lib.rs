@@ -9,6 +9,8 @@ pub mod inject;
 /// process ends up routed too.
 pub const ENV_IF_GUID: &str = "SW7_IF_GUID";
 pub const ENV_STRICT: &str = "SW7_STRICT";
+/// Named event the app signals while routing is switched off.
+pub const PAUSE_EVENT: &str = "Local\\SplitWire7.Paused";
 pub const ENV_HOME: &str = "SW7_HOME";
 
 pub const HOOK_DLL_32: &str = "sw7hook32.dll";

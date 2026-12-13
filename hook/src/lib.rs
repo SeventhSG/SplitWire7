@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use sw7_common::adapters::sockaddr_to_ip;
+use sw7_common::adapters::sockaddr_to_ip_len;
 use sw7_common::{envblock, inject, to_wide, ENV_HOME, ENV_IF_GUID, ENV_STRICT, PAUSE_EVENT};
 use minhook::MinHook;
 use windows_sys::Win32::Foundation::{BOOL, HANDLE, HINSTANCE, TRUE};
@@ -218,7 +218,7 @@ unsafe fn prepare(s: SOCKET, dest: *const SOCKADDR, dest_len: i32) -> Result<(),
     if dest.is_null() || dest_len < size_of::<SOCKADDR_IN>() as i32 {
         return Ok(());
     }
-    let Some(ip) = sockaddr_to_ip(dest) else { return Ok(()) };
+    let Some(ip) = sockaddr_to_ip_len(dest, dest_len) else { return Ok(()) };
     if bypass(ip) || is_bound(s) {
         return Ok(());
     }
@@ -250,10 +250,10 @@ unsafe fn prepare(s: SOCKET, dest: *const SOCKADDR, dest_len: i32) -> Result<(),
 unsafe extern "system" fn hk_bind(s: SOCKET, name: *const SOCKADDR, len: i32) -> i32 {
     let bind = orig!(T_BIND, BindFn);
     let Some(cfg) = CONFIG.get() else { return bind(s, name, len) };
-    if name.is_null() || len < size_of::<SOCKADDR_IN>() as i32 {
+    if paused() || name.is_null() || len < size_of::<SOCKADDR_IN>() as i32 {
         return bind(s, name, len);
     }
-    match sockaddr_to_ip(name) {
+    match sockaddr_to_ip_len(name, len) {
         Some(ip) if ip.is_unspecified() => {}
         _ => return bind(s, name, len),
     }

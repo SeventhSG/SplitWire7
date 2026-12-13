@@ -42,6 +42,7 @@ pub enum Action {
 const CLASS: PCWSTR = w!("SplitWire7.Tray");
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW_MAIN: u32 = WM_APP + 2;
+const WM_QUIT_APP: u32 = WM_APP + 3;
 const NIN_SELECT: u32 = 0x400;
 const NIN_KEYSELECT: u32 = 0x401;
 const ID_OPEN: usize = 1;
@@ -94,6 +95,29 @@ pub fn claim_single_instance(wait: bool) -> bool {
         }
     }
     true
+}
+
+/// True when no other copy holds the instance lock (does not keep it).
+pub fn claim_single_instance_probe() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    unsafe {
+        let m = CreateMutexW(None, false, w!("Local\\SplitWire7.Instance"));
+        let free = GetLastError() != ERROR_ALREADY_EXISTS;
+        if let Ok(h) = m {
+            let _ = CloseHandle(h);
+        }
+        free
+    }
+}
+
+/// Ask a running copy to quit (used by the installer). True if one was found.
+pub fn quit_running() -> bool {
+    unsafe {
+        match FindWindowW(CLASS, PCWSTR::null()) {
+            Ok(h) if !h.0.is_null() => PostMessageW(h, WM_QUIT_APP, WPARAM(0), LPARAM(0)).is_ok(),
+            _ => false,
+        }
+    }
 }
 
 /// Menus follow the app's dark look. Uses the uxtheme switch Explorer and
@@ -170,6 +194,16 @@ pub fn create(handler: impl Fn(Action) + 'static) -> bool {
             return false;
         };
         TASKBAR_CREATED.with(|t| t.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+        // When running as administrator, Windows drops messages from normal
+        // processes (Explorer's tray clicks, a second copy, the installer).
+        // Let just these through.
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{ChangeWindowMessageFilterEx, MSGFLT_ALLOW};
+            let taskbar = TASKBAR_CREATED.with(|t| t.get());
+            for m in [WM_TRAY, WM_SHOW_MAIN, WM_QUIT_APP, taskbar] {
+                let _ = ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, None);
+            }
+        }
         // Icon resource 1, embedded by build.rs, at the size the tray wants.
         let icon = LoadIconMetric(module, PCWSTR(1 as *const u16), LIM_SMALL).unwrap_or_default();
         let off = LoadIconMetric(module, PCWSTR(2 as *const u16), LIM_SMALL).unwrap_or(icon);
@@ -299,6 +333,10 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
     if msg == WM_SHOW_MAIN {
         dispatch(Action::Open);
+        return LRESULT(0);
+    }
+    if msg == WM_QUIT_APP {
+        dispatch(Action::Quit);
         return LRESULT(0);
     }
     if msg != 0 && msg == TASKBAR_CREATED.with(|t| t.get()) {

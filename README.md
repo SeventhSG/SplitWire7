@@ -71,18 +71,26 @@ No drivers are installed and no system settings are changed.
 
 ## Install
 
-1. [Build it](#building-from-source) (one script). Prebuilt downloads will be published under [Releases](https://github.com/SeventhSG/SplitWire7/releases).
-2. Unzip it into a folder **you can write to**, for example `C:\Tools\SplitWire7`. Keep all five files together:
+Download from [Releases](https://github.com/SeventhSG/SplitWire7/releases/latest):
 
-   | File | Purpose |
-   |---|---|
-   | `SplitWire7.exe` | The app |
-   | `sw7hook64.dll`, `sw7hook32.dll` | Loaded into routed apps (64 and 32-bit) |
-   | `sw7-inject64.exe`, `sw7-inject32.exe` | Small helpers for apps of the other bitness |
+- **`SplitWire7-<version>-setup-x64.exe`** (recommended). Installs for your user only, no administrator prompt, into `%LOCALAPPDATA%\Programs\SplitWire7`. Adds a Start menu entry, and optionally a desktop shortcut and Start with Windows. Uninstall from Windows Settings > Apps.
+- **`SplitWire7-<version>-portable-x64.zip`**. Unzip into a folder **you can write to** (for example `C:\Tools\SplitWire7`) and run `SplitWire7.exe`. Keep all files together:
 
-3. Run `SplitWire7.exe`.
+  | File | Purpose |
+  |---|---|
+  | `SplitWire7.exe` | The app |
+  | `sw7hook64.dll`, `sw7hook32.dll` | Loaded into routed apps (64 and 32-bit) |
+  | `sw7-inject64.exe`, `sw7-inject32.exe` | Small helpers for apps of the other bitness |
 
-Avoid `C:\Program Files`: SplitWire7 writes short-lived files next to itself when it routes an app that is already running.
+Avoid `C:\Program Files` for the portable copy: SplitWire7 writes short-lived files next to itself when it routes an app that is already running.
+
+The files are not code-signed yet, so Windows SmartScreen may say "Windows protected your PC". Choose **More info > Run anyway**, or check the download against `SHA256SUMS.txt` first:
+
+```powershell
+Get-FileHash .\SplitWire7-0.1.0-setup-x64.exe -Algorithm SHA256
+```
+
+Your settings (`%APPDATA%\SplitWire7`) are kept when you update or uninstall.
 
 ## Using it
 
@@ -164,6 +172,7 @@ Read these before relying on it.
 - Settings live in `%APPDATA%\SplitWire7\config.json`: the program paths you added and the adapter each one uses. Nothing else.
 - The injector helpers only load a file named `sw7hook32.dll` or `sw7hook64.dll`; they refuse anything else.
 - It only touches processes you choose, with your own user rights.
+- **Running as administrator** (for per-app numbers or to route elevated apps) loads `sw7hook64.dll` from the install folder into elevated processes. That folder is writable by your user account, so any program already running as you could swap the file and gain administrator rights the next time SplitWire7 routes an elevated app. Only run SplitWire7 as administrator on a machine you trust, and close it again when you are done.
 
 ## Troubleshooting
 
@@ -194,6 +203,8 @@ cd SplitWire7
 ```
 
 `build.ps1` builds the 64-bit app and hook, the 32-bit hook and helper, and puts all five files in `dist\`.
+
+`.\build.ps1 -Release` also builds the installer (needs [Inno Setup 7](https://jrsoftware.org/isinfo.php)), the portable zip and `SHA256SUMS.txt` in `release\`.
 
 Run the tests with `cargo test`.
 

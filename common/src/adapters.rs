@@ -181,15 +181,20 @@ fn is_global_v6(v6: &Ipv6Addr) -> bool {
 /// # Safety
 /// `sa` must be null or point to a valid socket address.
 pub unsafe fn sockaddr_to_ip(sa: *const SOCKADDR) -> Option<std::net::IpAddr> {
-    if sa.is_null() {
+    sockaddr_to_ip_len(sa, i32::MAX)
+}
+
+/// Like `sockaddr_to_ip`, but never reads past `len` bytes.
+pub unsafe fn sockaddr_to_ip_len(sa: *const SOCKADDR, len: i32) -> Option<std::net::IpAddr> {
+    if sa.is_null() || len < 2 {
         return None;
     }
     match (*sa).sa_family {
-        AF_INET => {
+        AF_INET if len >= std::mem::size_of::<SOCKADDR_IN>() as i32 => {
             let sin = &*(sa as *const SOCKADDR_IN);
             Some(Ipv4Addr::from(u32::from_be(sin.sin_addr.S_un.S_addr)).into())
         }
-        AF_INET6 => {
+        AF_INET6 if len >= std::mem::size_of::<SOCKADDR_IN6>() as i32 => {
             let sin6 = &*(sa as *const SOCKADDR_IN6);
             Some(Ipv6Addr::from(sin6.sin6_addr.u.Byte).into())
         }

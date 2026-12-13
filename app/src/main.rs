@@ -965,7 +965,7 @@ fn run_cli(args: &[String]) -> i32 {
             }
         }
         _ => {
-            eprintln!("Usage: SplitWire7 [--list | --run <adapter> <exe> [args] | --attach <adapter> <pid> | --launch <id>]");
+            eprintln!("Usage: SplitWire7 [--list | --run <adapter> <exe> [args] | --attach <adapter> <pid> | --catalog | --launch <id> | --tray | --quit]");
             2
         }
     }
@@ -985,6 +985,18 @@ fn main() {
             },
         },
         Some("--launch") if args.len() == 2 => run_shortcut(&args[1]),
+        Some("--quit") => {
+            // Wait until it is gone so files can be replaced.
+            if tray::quit_running() {
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if tray::claim_single_instance_probe() {
+                        break;
+                    }
+                }
+            }
+            0
+        }
         Some(_) => run_cli(&args),
     };
     std::process::exit(code);

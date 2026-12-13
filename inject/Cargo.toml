@@ -1,0 +1,17 @@
+[package]
+name = "sw7-inject"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "sw7-inject"
+path = "src/main.rs"
+
+[dependencies]
+sw7-common = { path = "../common" }
+
+[dependencies.windows-sys]
+workspace = true
+features = ["Win32_Foundation", "Win32_System_Threading"]

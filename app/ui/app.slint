@@ -1,0 +1,728 @@
+import { ListView } from "std-widgets.slint";
+
+export struct AdapterItem {
+    guid: string,
+    name: string,
+    kind: string,
+    glyph: string,
+    address: string,
+    up: bool,
+    is-default: bool,
+    apps: int,
+}
+
+export struct RuleItem {
+    id: string,
+    name: string,
+    path: string,
+    letter: string,
+    icon: image,
+    has-icon: bool,
+    adapter-name: string,
+    adapter-detail: string,
+    adapter-glyph: string,
+    adapter-ok: bool,
+    running: bool,
+    error: string,
+}
+
+export global Theme {
+    // One accent, kept for the main action and live state only:
+    // Add app, the toggle, "Running" and the selected adapter.
+    out property <color> bg: #131316;
+    out property <color> panel: #1a1a1e;
+    out property <color> raised: #222227;
+    out property <color> hover: #27272d;
+    out property <color> line: #2b2b31;
+    out property <color> text: #ececef;
+    out property <color> dim: #a1a1aa;
+    out property <color> faint: #71717a;
+    out property <color> accent: #3ecf9a;
+    out property <color> accent-hover: #55d9a9;
+    out property <color> on-accent: #0b1f17;
+    out property <color> warn: #e0a84a;
+    out property <color> danger: #ec6a5e;
+    in property <string> icons: "Segoe Fluent Icons";
+    out property <string> mono: "Cascadia Mono";
+    // Corner radii: 6 for controls, 8 for cards and menus, 10 for panels.
+    out property <length> r-control: 6px;
+    out property <length> r-card: 8px;
+    out property <length> r-panel: 10px;
+}
+
+component Glyph inherits Text {
+    font-family: Theme.icons;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+}
+
+component Button inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 32px;
+    border-radius: Theme.r-control;
+    border-width: primary ? 0 : 1px;
+    border-color: Theme.line;
+    opacity: enabled ? 1 : 0.45;
+    background: primary
+        ? (ta.pressed ? Theme.accent.darker(0.1) : ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : (ta.pressed ? Theme.raised : ta.has-hover ? Theme.hover : Theme.panel);
+    animate background { duration: 120ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: label == "" ? 0 : 12px;
+        padding-right: label == "" ? 0 : 14px;
+        spacing: 8px;
+        alignment: center;
+        if glyph != "": Glyph {
+            text: glyph;
+            font-size: label == "" ? 14px : 12px;
+            min-width: label == "" ? 32px : 12px;
+            color: primary ? Theme.on-accent : Theme.dim;
+        }
+        if label != "": Text {
+            text: label;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: primary ? Theme.on-accent : Theme.text;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    background: checked ? (ta.has-hover ? Theme.accent-hover : Theme.accent) : (ta.has-hover ? Theme.hover : transparent);
+    border-width: checked ? 0 : 1px;
+    border-color: Theme.dim;
+    animate background { duration: 120ms; easing: ease-out; }
+
+    Rectangle {
+        width: ta.pressed ? 16px : 12px;
+        height: 12px;
+        y: 4px;
+        x: root.checked ? (root.width - self.width - 4px) : 4px;
+        border-radius: 6px;
+        background: root.checked ? Theme.on-accent : Theme.dim;
+        animate x, width { duration: 120ms; easing: ease-out; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> danger;
+    callback clicked;
+
+    height: 34px;
+    border-radius: Theme.r-control;
+    background: ta.has-hover ? Theme.hover : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 10px;
+        Glyph {
+            text: glyph;
+            font-size: 13px;
+            width: 16px;
+            color: danger ? Theme.danger : Theme.dim;
+        }
+        Text {
+            text: label;
+            font-size: 13px;
+            vertical-alignment: center;
+            color: danger ? Theme.danger : Theme.text;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Menu inherits Rectangle {
+    background: Theme.raised;
+    border-radius: Theme.r-card;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 18px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #0000008c;
+}
+
+component AdapterTile inherits Rectangle {
+    in property <AdapterItem> item;
+
+    width: 236px;
+    height: 76px;
+    border-radius: Theme.r-card;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        Glyph {
+            text: item.glyph;
+            font-size: 18px;
+            width: 22px;
+            color: item.up ? Theme.text : Theme.faint;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: item.name;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                    color: item.up ? Theme.text : Theme.dim;
+                    horizontal-stretch: 1;
+                }
+                if item.is-default: Rectangle {
+                    height: 18px;
+                    width: default-label.preferred-width + 12px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    default-label := Text {
+                        text: "Windows default";
+                        font-size: 11px;
+                        color: Theme.dim;
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: item.up ? item.address : "Disconnected";
+                    font-size: 12px;
+                    font-family: item.up ? Theme.mono : "";
+                    overflow: elide;
+                    color: Theme.faint;
+                    horizontal-stretch: 1;
+                }
+                if item.apps > 0: Text {
+                    text: item.apps == 1 ? "1 app" : item.apps + " apps";
+                    font-size: 12px;
+                    color: Theme.dim;
+                }
+            }
+        }
+    }
+}
+
+component AdapterPicker inherits Rectangle {
+    in property <RuleItem> rule;
+    in property <[AdapterItem]> adapters;
+    in property <string> selected-guid;
+    callback choose(int);
+
+    height: 40px;
+    border-radius: Theme.r-control;
+    border-width: 1px;
+    border-color: ta.has-hover ? #3a3a42 : Theme.line;
+    background: ta.has-hover ? Theme.hover : Theme.raised;
+    animate background, border-color { duration: 120ms; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        Glyph {
+            text: rule.adapter-ok ? rule.adapter-glyph : "\u{E7BA}";
+            font-size: 14px;
+            width: 16px;
+            color: rule.adapter-ok ? Theme.dim : Theme.warn;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: rule.adapter-name;
+                font-size: 13px;
+                overflow: elide;
+                color: Theme.text;
+            }
+            Text {
+                text: rule.adapter-detail;
+                font-size: 11px;
+                overflow: elide;
+                color: rule.adapter-ok ? Theme.faint : Theme.warn;
+            }
+        }
+        Glyph {
+            text: "\u{E70D}";
+            font-size: 10px;
+            width: 12px;
+            color: Theme.dim;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: max(root.width, 300px);
+
+        Menu {
+            VerticalLayout {
+                padding: 4px;
+                if adapters.length == 0: Text {
+                    text: "No adapters found";
+                    color: Theme.dim;
+                    font-size: 13px;
+                    height: 36px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+                for a[i] in adapters: Rectangle {
+                    height: 46px;
+                    border-radius: Theme.r-control;
+                    background: row.has-hover ? Theme.hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        Glyph {
+                            text: a.glyph;
+                            font-size: 14px;
+                            width: 16px;
+                            color: a.up ? Theme.text : Theme.faint;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: a.name;
+                                font-size: 13px;
+                                color: a.up ? Theme.text : Theme.dim;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: a.up ? a.kind + "  " + a.address : a.kind + ", disconnected";
+                                font-size: 11px;
+                                color: Theme.faint;
+                                overflow: elide;
+                            }
+                        }
+                        Glyph {
+                            text: a.guid == root.selected-guid ? "\u{E73E}" : "";
+                            font-size: 12px;
+                            width: 14px;
+                            color: Theme.accent;
+                        }
+                    }
+                    row := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.choose(i); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component AppIcon inherits Rectangle {
+    in property <RuleItem> rule;
+    width: 36px;
+    height: 36px;
+    border-radius: Theme.r-card;
+    background: rule.has-icon ? transparent : Theme.raised;
+    border-width: rule.has-icon ? 0 : 1px;
+    border-color: Theme.line;
+    if rule.has-icon: Image {
+        source: rule.icon;
+        width: 32px;
+        height: 32px;
+        image-fit: contain;
+    }
+    if !rule.has-icon: Text {
+        text: rule.letter;
+        font-size: 15px;
+        font-weight: 600;
+        color: Theme.dim;
+    }
+}
+
+component RuleRow inherits Rectangle {
+    in property <RuleItem> rule;
+    in property <string> rule-guid;
+    in property <[AdapterItem]> adapters;
+    in property <bool> last;
+    callback launch();
+    callback remove();
+    callback shortcut();
+    callback reveal();
+    callback choose(int);
+
+    background: hover-area.has-hover ? #1f1f24 : transparent;
+    animate background { duration: 120ms; easing: ease-out; }
+
+    hover-area := TouchArea { }
+
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            AppIcon {
+                rule: root.rule;
+                y: (parent.height - self.height) / 2;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                min-width: 120px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: rule.name;
+                        font-size: 14px;
+                        font-weight: 600;
+                        overflow: elide;
+                        color: Theme.text;
+                        horizontal-stretch: 0;
+                    }
+                    if rule.running: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 3px;
+                            background: Theme.accent;
+                        }
+                        Text {
+                            text: "Running";
+                            font-size: 12px;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text {
+                    text: rule.path;
+                    font-size: 12px;
+                    overflow: elide;
+                    color: Theme.faint;
+                }
+            }
+
+            AdapterPicker {
+                width: 260px;
+                y: (parent.height - self.height) / 2;
+                rule: root.rule;
+                adapters: root.adapters;
+                selected-guid: root.rule-guid;
+                choose(i) => { root.choose(i); }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+                Button {
+                    label: "Launch";
+                    glyph: "\u{E768}";
+                    enabled: rule.adapter-ok;
+                    clicked => { root.launch(); }
+                }
+                more := Button {
+                    glyph: "\u{E712}";
+                    width: 32px;
+                    clicked => { menu.show(); }
+                }
+            }
+        }
+
+        if rule.error != "": HorizontalLayout {
+            padding-left: 50px;
+            spacing: 8px;
+            Glyph {
+                text: "\u{E783}";
+                font-size: 12px;
+                width: 14px;
+                color: Theme.danger;
+            }
+            Text {
+                text: rule.error;
+                font-size: 12px;
+                wrap: word-wrap;
+                color: Theme.danger;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    menu := PopupWindow {
+        x: root.width - 232px;
+        y: 50px;
+        width: 220px;
+        Menu {
+            VerticalLayout {
+                padding: 4px;
+                MenuItem {
+                    glyph: "\u{E8A7}";
+                    label: "Add desktop shortcut";
+                    clicked => { root.shortcut(); }
+                }
+                MenuItem {
+                    glyph: "\u{E838}";
+                    label: "Show in folder";
+                    clicked => { root.reveal(); }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                MenuItem {
+                    glyph: "\u{E74D}";
+                    label: "Remove";
+                    danger: true;
+                    clicked => { root.remove(); }
+                }
+            }
+        }
+    }
+
+    if !last: Rectangle {
+        x: 66px;
+        y: parent.height - 1px;
+        width: parent.width - 66px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <[AdapterItem]> adapters;
+    in property <[RuleItem]> rules;
+    in property <[string]> rule-guids;
+    in-out property <bool> strict: true;
+    in property <string> notice;
+    in property <bool> notice-is-error;
+
+    callback add-app();
+    callback launch(string);
+    callback remove(string);
+    callback shortcut(string);
+    callback reveal(string);
+    callback choose-adapter(string, int);
+    callback strict-changed(bool);
+
+    title: "SplitWire7";
+    min-width: 880px;
+    min-height: 540px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
+
+    VerticalLayout {
+        padding-left: 32px;
+        padding-right: 32px;
+        padding-top: 24px;
+        padding-bottom: 20px;
+        spacing: 26px;
+
+        // Header
+        HorizontalLayout {
+            spacing: 20px;
+            vertical-stretch: 0;
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Text {
+                    text: "SplitWire7";
+                    font-family: "Segoe UI Variable Display";
+                    font-size: 24px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+                Text {
+                    text: "Choose which connection each app uses.";
+                    font-size: 13px;
+                    color: Theme.dim;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        checked <=> root.strict;
+                        toggled(v) => { root.strict-changed(v); }
+                    }
+                }
+                Text {
+                    text: "Block if the adapter drops";
+                    font-size: 13px;
+                    color: Theme.dim;
+                    vertical-alignment: center;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Button {
+                    label: "Add app";
+                    glyph: "\u{E710}";
+                    primary: true;
+                    clicked => { root.add-app(); }
+                }
+            }
+        }
+
+        // Adapters
+        VerticalLayout {
+            spacing: 10px;
+            vertical-stretch: 0;
+            Text {
+                text: "Connections";
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.dim;
+            }
+            if adapters.length == 0: Text {
+                text: "No network adapters found.";
+                color: Theme.faint;
+                height: 76px;
+                vertical-alignment: center;
+            }
+            if adapters.length > 0: Flickable {
+                height: 76px;
+                vertical-stretch: 0;
+                content-width: strip.preferred-width;
+                strip := HorizontalLayout {
+                    spacing: 10px;
+                    for a in adapters: AdapterTile { item: a; }
+                }
+            }
+        }
+
+        // Apps
+        VerticalLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+            Text {
+                text: "Apps";
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.dim;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: Theme.r-panel;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                clip: true;
+
+                if rules.length == 0: VerticalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    Glyph {
+                        text: "\u{E968}";
+                        font-size: 28px;
+                        color: Theme.faint;
+                        height: 40px;
+                    }
+                    Text {
+                        text: "No apps yet";
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Add a program, then pick the connection it should use.";
+                        font-size: 13px;
+                        color: Theme.dim;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        padding-top: 10px;
+                        Button {
+                            label: "Add app";
+                            glyph: "\u{E710}";
+                            clicked => { root.add-app(); }
+                        }
+                    }
+                }
+
+                if rules.length > 0: ListView {
+                    for r[i] in rules: RuleRow {
+                        rule: r;
+                        rule-guid: root.rule-guids[i];
+                        adapters: root.adapters;
+                        last: i == root.rules.length - 1;
+                        launch => { root.launch(r.id); }
+                        remove => { root.remove(r.id); }
+                        shortcut => { root.shortcut(r.id); }
+                        reveal => { root.reveal(r.id); }
+                        choose(index) => { root.choose-adapter(r.id, index); }
+                    }
+                }
+            }
+        }
+
+        // Footer
+        HorizontalLayout {
+            spacing: 16px;
+            vertical-stretch: 0;
+            Text {
+                text: "While this window is open, every process in a listed app's folder is routed. Local network traffic keeps its usual route.";
+                font-size: 12px;
+                color: Theme.faint;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.notice;
+                font-size: 12px;
+                color: root.notice-is-error ? Theme.danger : Theme.dim;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}

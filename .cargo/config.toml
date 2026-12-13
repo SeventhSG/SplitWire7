@@ -1,0 +1,7 @@
+# Link the C runtime statically so the hook DLL and the injector load inside
+# any process without needing vcruntime140.dll next to them.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.i686-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

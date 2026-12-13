@@ -1,4 +1,9 @@
-﻿# SplitWire7
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lockup-on-dark.png">
+    <img alt="SplitWire7" src="docs/brand/lockup-on-light.png" width="360">
+  </picture>
+</p>
 
 **Send each Windows app through the network connection you choose.**
 
@@ -45,9 +50,13 @@ SplitWire7 lets you pick the connection per app, in one window.
 ## Features
 
 - **Per-app connection.** Pick any adapter for any program: Ethernet, Wi-Fi, a phone shared over USB, cellular modems.
-- **Catches the whole app.** Child processes are routed from their first instruction, so a browser's separate network process follows the browser. While the window is open, every process started from the app's folder is caught too: helpers, updaters, a copy started from the Start menu.
+- **Catches the whole app.** Child processes are routed from their first instruction, so a browser's separate network process follows the browser. While SplitWire7 runs, every process started from the app's folder is caught too: helpers, updaters, a copy started from the Start menu.
 - **Blocks instead of leaking.** With "Block if the adapter drops" on (the default), an app whose connection disappears loses network access. It does not quietly move onto another connection.
 - **Local network keeps working.** Traffic to your router, printers, casting devices and other private addresses keeps its usual route.
+- **Pick apps from a list.** **Add app** lists the apps using the network right now and your installed apps, with icons. An app's updater, helpers and background services are added with it as one entry.
+- **Live traffic.** Each connection shows its link speed, live download and upload speed, and data used since SplitWire7 started. Run SplitWire7 as administrator to see the same numbers for each app.
+- **On/off switch.** Turn routing off from the window or the tray. Routed apps switch to the Windows default within a second, without restarting, and go back to their connection when you turn it on.
+- **Lives in the tray.** Closing or minimizing the window keeps SplitWire7 running in the notification area, so apps stay routed. Optionally start it with Windows. Quit from the tray icon.
 - **Desktop shortcuts.** One click makes a shortcut that starts the app already routed, without opening SplitWire7.
 - **Follows the adapter.** If a phone tether reconnects with a new address, routed apps pick it up within two seconds. If Windows gives the phone a new adapter id (another USB port), SplitWire7 recognises the same device.
 - **32-bit and 64-bit apps.** uTorrent classic is 32-bit, browsers are 64-bit. Both work.
@@ -77,9 +86,9 @@ Avoid `C:\Program Files`: SplitWire7 writes short-lived files next to itself whe
 
 ## Using it
 
-1. **Add app** and choose the program's `.exe`.
+1. **Add app** and pick the program from the list (apps using the network now come first), or use **Browse...** for any `.exe`.
 2. Click the connection under the app's name and pick the adapter it should use. A tethered phone is picked by default when one is connected.
-3. **Launch** it from SplitWire7, or use **â‹¯ > Add desktop shortcut** and start it from the desktop from then on.
+3. **Launch** it from SplitWire7, or use **⋯ > Add desktop shortcut** and start it from the desktop from then on.
 
 The **Connections** row shows every adapter, its address, which one Windows currently uses by default, and how many of your apps use each one. An adapter without a default gateway is marked "no internet".
 
@@ -92,6 +101,10 @@ A green **Running** next to an app means at least one of its processes is alive.
 
 Changing an app's connection while it runs takes effect the next time it starts.
 
+The **On** switch at the top turns all routing off and on. While it is off, the tray icon turns grey.
+
+Closing the window hides SplitWire7 in the tray. Right-click the tray icon for **Open**, **Routing on**, **Start with Windows** and **Quit SplitWire7**.
+
 ## Command line
 
 `SplitWire7.exe` also works from a terminal:
@@ -100,6 +113,8 @@ Changing an app's connection while it runs takes effect the next time it starts.
 SplitWire7 --list                              List adapters with id, type, state and address
 SplitWire7 --run <adapter> <exe> [args...]     Start any program routed, wait, return its exit code
 SplitWire7 --attach <adapter> <pid>            Route a process that is already running
+SplitWire7 --catalog                           List the apps the Add panel offers
+SplitWire7 --tray                              Start hidden in the tray (used by Start with Windows)
 SplitWire7 --launch <rule id>                  What desktop shortcuts call
 ```
 
@@ -135,7 +150,7 @@ Read these before relying on it.
 
 - **DNS lookups use the Windows default connection.** Name resolution is done by the Windows DNS Client service, not by the app, so the *lookup* (not the traffic) can go over another connection. Browsers with built-in DNS (secure DNS / DNS over HTTPS) send those queries through the routed connection.
 - **Connections opened before an app was caught keep their path** until they reconnect. This only applies to processes caught by the watcher; apps started from SplitWire7 or its shortcuts are routed from the start. The watcher checks once a second, so a process started elsewhere can make connections in its first second before it is caught.
-- **The watcher runs only while SplitWire7 is open.** Launch and shortcuts work without the window open.
+- **The watcher runs only while SplitWire7 is running** (window or tray). Launch and shortcuts work without it.
 - **Processes running as administrator or as a service** can only be caught when SplitWire7 also runs as administrator. The app's row tells you when this happens.
 - **Do not use it with games that have anti-cheat.** SplitWire7 loads a DLL into the routed process, which anti-cheat systems can treat as tampering. The same goes for software with strict anti-tamper protection.
 - **Antivirus may warn** about the DLL loading technique, since malware uses it too. The source is here for you to read and build yourself.
@@ -197,6 +212,6 @@ build.ps1 builds everything into dist\
 
 SplitWire7 is released under the [MIT License](LICENSE). Copyright (c) 2026 [SeventhSG](https://github.com/SeventhSG).
 
-The interface is built with [Slint](https://slint.dev), used under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0. Hooks use [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause) through the [minhook](https://crates.io/crates/minhook) crate (MIT).
+The interface is built with [Slint](https://slint.dev), used under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0. The wordmark is drawn from [Geist](https://github.com/vercel/geist-font) (SIL Open Font License 1.1). Hooks use [MinHook](https://github.com/TsudaKageyu/minhook) (BSD 2-Clause) through the [minhook](https://crates.io/crates/minhook) crate (MIT).
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

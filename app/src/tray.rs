@@ -70,10 +70,22 @@ fn dispatch(a: Action) {
 
 /// Claim the single instance. When SplitWire7 already runs, ask that copy
 /// to show its window and return false.
-pub fn claim_single_instance() -> bool {
+pub fn claim_single_instance(wait: bool) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
     unsafe {
         // The handle is kept for the life of the process on purpose.
-        let _mutex = CreateMutexW(None, true, w!("Local\\SplitWire7.Instance"));
+        let mut mutex = CreateMutexW(None, true, w!("Local\\SplitWire7.Instance"));
+        // After "Restart as administrator" the old copy is still closing.
+        let mut tries = 0;
+        while wait && GetLastError() == ERROR_ALREADY_EXISTS && tries < 50 {
+            if let Ok(h) = mutex {
+                let _ = CloseHandle(h);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            mutex = CreateMutexW(None, true, w!("Local\\SplitWire7.Instance"));
+            tries += 1;
+        }
+        let _ = mutex;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(CLASS, PCWSTR::null()) {
                 let _ = PostMessageW(h, WM_SHOW_MAIN, WPARAM(0), LPARAM(0));

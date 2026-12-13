@@ -4,6 +4,7 @@ mod catalog;
 mod config;
 mod launch;
 mod shell;
+mod stats;
 mod tray;
 mod watch;
 
@@ -78,6 +79,14 @@ struct State {
     default_if: Option<u32>,
     last_adapters: Vec<AdapterItem>,
     last_rules: Vec<RuleItem>,
+    /// Traffic per adapter guid and per rule id.
+    adapter_meters: HashMap<String, stats::Meter>,
+    app_meters: HashMap<String, stats::Meter>,
+    pid_owner: HashMap<u32, String>,
+    pid_last: HashMap<u32, (u64, u64)>,
+    last_sample: Option<std::time::Instant>,
+    /// Per-app traffic is being counted (needs administrator rights).
+    per_app: bool,
 }
 
 impl State {
@@ -87,6 +96,20 @@ impl State {
             self.shown = self.all.clone();
             self.default_if = Some(1);
             self.counts = [("d1".to_string(), 1), ("d2".to_string(), 4)].into_iter().collect();
+            let mk = |rr: u64, tr: u64, tot: u64| stats::Meter { rx_rate: rr, tx_rate: tr, rx_total: tot, tx_total: 0, ..Default::default() };
+            self.adapter_meters = [
+                ("{DEMO-0001}".to_string(), mk(1_843_000, 96_000, 2_180_000_000)),
+                ("{DEMO-0002}".to_string(), mk(12_000, 3_000, 41_000_000)),
+                ("{DEMO-0003}".to_string(), mk(6_420_000, 1_210_000, 9_870_000_000)),
+            ]
+            .into_iter()
+            .collect();
+            self.app_meters = [
+                ("d1".to_string(), mk(6_390_000, 1_190_000, 9_640_000_000)),
+                ("d2".to_string(), mk(1_790_000, 88_000, 1_930_000_000)),
+            ]
+            .into_iter()
+            .collect();
             return;
         }
         self.all = adapters::list();
@@ -102,6 +125,7 @@ impl State {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
                 Event::Counts(c) => self.counts = c,
+                Event::Pids(p) => self.pid_owner = p,
                 Event::Missed { rule_id, image, admin: true } => {
                     let exe = std::path::Path::new(&image)
                         .file_name()
@@ -115,6 +139,39 @@ impl State {
         let targets = self.cfg.rules.iter().map(|r| self.target(r)).collect();
         if let Ok(mut t) = self.targets.lock() {
             *t = targets;
+        }
+    }
+
+    /// One traffic sample. Called once a second by the poll timer.
+    fn sample(&mut self) {
+        let now = std::time::Instant::now();
+        let secs = self.last_sample.map(|t| (now - t).as_secs_f64()).unwrap_or(1.0);
+        self.last_sample = Some(now);
+        if demo() {
+            return;
+        }
+        for a in &self.shown {
+            if let Some(c) = stats::interface(a.if_index) {
+                self.adapter_meters.entry(a.guid.clone()).or_default().sample(c.rx, c.tx, secs);
+            }
+        }
+        if !self.per_app {
+            return;
+        }
+        let now_bytes = stats::per_pid();
+        let mut per_rule: HashMap<String, (u64, u64)> = HashMap::new();
+        for (pid, &(rx, tx)) in &now_bytes {
+            let (lr, lt) = self.pid_last.get(pid).copied().unwrap_or((0, 0));
+            if let Some(rule) = self.pid_owner.get(pid) {
+                let e = per_rule.entry(rule.clone()).or_default();
+                e.0 += rx.saturating_sub(lr);
+                e.1 += tx.saturating_sub(lt);
+            }
+        }
+        self.pid_last = now_bytes;
+        for r in &self.cfg.rules {
+            let (dr, dt) = per_rule.get(&r.id).copied().unwrap_or((0, 0));
+            self.app_meters.entry(r.id.clone()).or_default().add(dr, dt, secs);
         }
     }
 
@@ -144,6 +201,24 @@ impl State {
                 address: address(a).into(),
                 up: a.usable(),
                 is_default: a.usable() && Some(a.if_index) == self.default_if,
+                link: stats::interface(a.if_index)
+                    .filter(|_| a.usable() && a.has_gateway)
+                    .map(|c| stats::link(c.rx_speed.max(c.tx_speed)))
+                    .unwrap_or_default()
+                    .into(),
+                rates: self
+                    .adapter_meters
+                    .get(&a.guid)
+                    .filter(|_| a.usable())
+                    .map(|m| format!("\u{2193} {}  \u{2191} {}", stats::rate(m.rx_rate), stats::rate(m.tx_rate)))
+                    .unwrap_or_default()
+                    .into(),
+                total: self
+                    .adapter_meters
+                    .get(&a.guid)
+                    .map(|m| stats::bytes(m.rx_total + m.tx_total))
+                    .unwrap_or_default()
+                    .into(),
                 apps: self
                     .cfg
                     .rules
@@ -194,6 +269,20 @@ impl State {
                     adapter_glyph: g.into(),
                     adapter_ok: ok,
                     running: self.counts.get(&r.id).is_some_and(|&n| n > 0),
+                    usage: self
+                        .app_meters
+                        .get(&r.id)
+                        .filter(|m| self.per_app && (m.rx_total + m.tx_total > 0))
+                        .map(|m| {
+                            format!(
+                                "\u{2193} {}   \u{2191} {}   {} used so far",
+                                stats::rate(m.rx_rate),
+                                stats::rate(m.tx_rate),
+                                stats::bytes(m.rx_total + m.tx_total)
+                            )
+                        })
+                        .unwrap_or_default()
+                        .into(),
                     error: self
                         .errors
                         .get(&r.id)
@@ -429,7 +518,22 @@ fn run_gui(start_hidden: bool) -> Result<(), slint::PlatformError> {
         catalog_query: String::new(),
         last_adapters: Vec::new(),
         last_rules: Vec::new(),
+        adapter_meters: HashMap::new(),
+        app_meters: HashMap::new(),
+        pid_owner: HashMap::new(),
+        pid_last: HashMap::new(),
+        last_sample: None,
+        per_app: if demo() { true } else { stats::start() },
     }));
+    ui.set_per_app(state.borrow().per_app);
+    ui.on_restart_admin({
+        move || {
+            if stats::relaunch_as_admin() {
+                tray::remove();
+                let _ = slint::quit_event_loop();
+            }
+        }
+    });
     {
         let mut st = state.borrow_mut();
         st.rescan();
@@ -662,6 +766,7 @@ fn run_gui(start_hidden: bool) -> Result<(), slint::PlatformError> {
             let Some(ui) = weak.upgrade() else { return };
             let mut st = state.borrow_mut();
             st.rescan();
+            st.sample();
             sync(&ui, &mut st);
         }
     });
@@ -694,6 +799,7 @@ fn run_gui(start_hidden: bool) -> Result<(), slint::PlatformError> {
             }
             tray::Action::Quit => {
                 tray::remove();
+                stats::stop();
                 let _ = slint::quit_event_loop();
             }
             tray::Action::ToggleRouting => set_enabled(!tray::is_on()),
@@ -718,7 +824,6 @@ fn run_gui(start_hidden: bool) -> Result<(), slint::PlatformError> {
         ui.window().set_position(slint::PhysicalPosition::new(-32000, -32000));
     }
     ui.show()?;
-    ui.window().set_size(slint::LogicalSize::new(1060.0, 680.0));
     slint::Timer::single_shot(Duration::from_millis(30), {
         let (weak, main_hwnd) = (ui.as_weak(), main_hwnd.clone());
         move || {
@@ -745,6 +850,7 @@ fn run_gui(start_hidden: bool) -> Result<(), slint::PlatformError> {
     }
     slint::run_event_loop_until_quit()?;
     tray::remove();
+    stats::stop();
     Ok(())
 }
 
@@ -868,7 +974,7 @@ fn run_cli(args: &[String]) -> i32 {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
-        None | Some("--tray") => match tray::claim_single_instance() {
+        None | Some("--tray") | Some("--restarted") => match tray::claim_single_instance(args.first().is_some_and(|a| a == "--restarted")) {
             false => 0, // the running copy shows its window instead
             true => match run_gui(args.first().is_some_and(|a| a == "--tray")) {
                 Ok(()) => 0,

@@ -153,6 +153,8 @@ impl Target {
 pub enum Event {
     /// Live process count per rule id.
     Counts(HashMap<String, usize>),
+    /// Rule id of every live process that belongs to a rule.
+    Pids(HashMap<u32, String>),
     /// A process could not be routed. `admin` when elevation would fix it.
     Missed { rule_id: String, image: String, admin: bool },
 }
@@ -256,6 +258,7 @@ pub fn spawn(targets: Arc<Mutex<Vec<Target>>>, home: PathBuf, tx: Sender<Event>)
             done.retain(|(p, _)| live_set.contains(p));
 
             let mut counts: HashMap<String, usize> = HashMap::new();
+            let mut owners: HashMap<u32, String> = HashMap::new();
             for &pid in &live {
                 if pid == 0 || pid == 4 || pid == me {
                     continue;
@@ -270,6 +273,7 @@ pub fn spawn(targets: Arc<Mutex<Vec<Target>>>, home: PathBuf, tx: Sender<Event>)
                         continue;
                     }
                     *counts.entry(t.rule_id.clone()).or_default() += 1;
+                    owners.entry(pid).or_insert_with(|| t.rule_id.clone());
                     if t.guid.is_empty() || done.contains(&(pid, t.rule_id.clone())) {
                         continue;
                     }
@@ -286,6 +290,7 @@ pub fn spawn(targets: Arc<Mutex<Vec<Target>>>, home: PathBuf, tx: Sender<Event>)
                     break;
                 }
             }
+            let _ = tx.send(Event::Pids(owners));
             if tx.send(Event::Counts(counts)).is_err() {
                 return;
             }

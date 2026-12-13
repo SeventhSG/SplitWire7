@@ -38,7 +38,9 @@ Copy-Item LICENSE (Join-Path $stage "LICENSE.txt")
 Compress-Archive -Path $stage -DestinationPath "release\SplitWire7-$version-portable-x64.zip" -Force
 Remove-Item $stage -Recurse -Force
 
-Get-ChildItem release -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
+# LF line endings, so `sha256sum -c` works on Linux and in Git Bash too.
+$sums = Get-ChildItem release -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
     "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-} | Set-Content release\SHA256SUMS.txt -Encoding ascii
+}
+[IO.File]::WriteAllText((Join-Path $PWD "release\SHA256SUMS.txt"), ($sums -join "`n") + "`n")
 Get-ChildItem release -File | Format-Table Name, Length
